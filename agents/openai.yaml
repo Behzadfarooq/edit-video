@@ -1,0 +1,4 @@
+interface:
+  display_name: "Edit video"
+  short_description: "Cut, narrate, translate, caption or clean up any video by saying what you want"
+  default_prompt: "Use $edit-video on this recording: "

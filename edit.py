@@ -13,7 +13,7 @@ uv run edit.py check <plan.json>                                              wh
 The plan is described in SKILL.md. Everything made on the way is in parts/ beside the plan and is used again while its clip
 stays the same.
 """
-import argparse, contextlib, functools, glob, hashlib, io, json, math, os, re, shutil, subprocess, sys, tempfile
+import argparse, contextlib, functools, glob, hashlib, io, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, unicodedata
 from fractions import Fraction
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
@@ -234,6 +234,20 @@ def audible(path):
     return False
 
 
+def mac_voice(name):
+    """The full name of a voice of the Mac, "Mónica (Spanish (Spain))" for "monica". For a wrong name the Mac would take an English voice and not tell."""
+    plain = lambda text: "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).lower()
+    try:
+        known = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout.splitlines()
+    except FileNotFoundError:
+        sys.exit("Only a Mac has the voices of `say`.")
+    known = sorted({m[1] for m in (re.match(r"(.+?)\s+[a-z]{2,3}[_-]\w+\s+#", line) for line in known) if m})
+    fit = [k for k in known if plain(k) == plain(name)] or [k for k in known if plain(k).split(" (")[0] == plain(name)]
+    if len(fit) != 1:
+        sys.exit("The Mac has %s voice \"%s\". Name one of: %s." % ("more than one" if fit else "no", name, ", ".join(fit or known)))
+    return fit[0]
+
+
 def write(path, text):
     """Writes a file. One that is there and says something else, perhaps corrected by hand, is kept beside it."""
     if os.path.exists(path):
@@ -382,6 +396,9 @@ class Plan:
             sys.exit(name + ": \"sound\" is \"keep\", \"mute\" or a number of decibels, like -18.")
         if c["kind"] == "video" and c["sound"] != "mute" and known["sound"] and c.get("track", 0) >= len(known["sound"]):
             sys.exit("%s: there is no sound track %s." % (name, c["track"]))
+        risky = re.search(r"\b(ladspa|lv2|frei0r|a?metadata|a?sendcmd|a?zmq|vidstabdetect)\b|stats_file|log_path", "%s %s" % (c.get("vf", ""), c.get("af", "")))
+        if risky:
+            sys.exit("%s: the filter %s can start programs or write files, so it is not used here." % (name, risky[0]))
         for o in c.get("over", []):
             self.known(o, "an item of over")
             if len({"text", "image", "box", "cover"} & set(o)) != 1:
@@ -418,25 +435,39 @@ class Plan:
         return found
 
     def voices(self):
-        """Has every text spoken that has no sound yet: the voice command gets a line "<text file> <wav file to make>" for each. No spaces in the names."""
+        """Has every text spoken that has no sound yet: by a voice of the Mac, "say Monica 160", or by kokoro.py, "kokoro af_heart".
+        Another program is never started from here, because whoever allows this program to run has not allowed that one."""
         todo = {}
         for i, c in enumerate(self.clips):
             if c.get("say"):
-                command = c.get("voice") or self.top.get("voice") or sys.exit("Clip %d has words to say, but the plan has no \"voice\" command." % i)
-                scripts = [os.path.join(self.folder, w) for w in re.split(r"[\s;|&]+", command)]
-                name = "parts/voice-" + digest(command, c["say"], [os.stat(f).st_mtime_ns for f in scripts if os.path.isfile(f) and (f.endswith((".py", ".sh", ".js")) or os.access(f, os.X_OK))])
+                voice = c.get("voice") or self.top.get("voice") or sys.exit("Clip %d has words to say, but the plan has no \"voice\"." % i)
+                name = "parts/voice-" + digest(voice, c["say"])
                 c["speech"] = os.path.join(self.folder, name + ".wav")
-                if not os.path.exists(c["speech"]):
+                if not os.path.exists(c["speech"]) or not audible(c["speech"]):
                     with open(os.path.join(self.folder, name + ".txt"), "w", encoding="utf-8") as f:
                         f.write(c["say"])
-                    todo.setdefault(command, set()).add(name)
+                    todo.setdefault(voice, set()).add(name)
             elif c.get("speech"):
                 c["speech"] = self.file(c["speech"])
-        for command, names in todo.items():
-            done = subprocess.run(command, shell=True, cwd=self.folder, text=True, input="".join("%s.txt %s.wav\n" % (n, n) for n in sorted(names)))
-            missing = [n for n in names if not audible(os.path.join(self.folder, n + ".wav"))]
-            if done.returncode or missing:
-                sys.exit("The voice command ended with %d and made no sound for %d of %d texts. In a sandbox the Mac's voices are silent: run this outside of it." % (done.returncode, len(missing), len(names)))
+        own = []
+        for voice, names in todo.items():
+            program, *options = shlex.split(voice)
+            lines = "".join("%s.txt %s.wav\n" % (n, n) for n in sorted(names))
+            if program == "say" and options:
+                done = [subprocess.run(["say", "-v", mac_voice(options[0]), *(["-r", options[1]] if options[1:] else []), "-f", n + ".txt", "-o", n + ".wav", "--data-format=LEI16@24000"], cwd=self.folder).returncode for n in sorted(names)]
+            elif program == "kokoro":
+                done = [subprocess.run(["uv", "run", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kokoro.py"), *options], cwd=self.folder, text=True, input=lines).returncode]
+            else:
+                own.append(lines)
+                continue
+            silent = [n for n in names if not audible(os.path.join(self.folder, n + ".wav"))]
+            if any(done) or silent:
+                sys.exit("The voice \"%s\" made no sound for %d of %d texts. In a sandbox the voices of the Mac are silent: run this outside of it." % (voice, len(silent), len(names)))
+        if own:
+            with open(os.path.join(self.parts, "to-say.txt"), "w", encoding="utf-8") as f:
+                f.write("".join(own))
+            sys.exit("%d texts have no sound yet. Each line of %s names a text file and the wav file to make from it, both counted from %s. Make them with your own voice program, then run this again."
+                     % (sum(map(len, todo.values())), os.path.join(self.parts, "to-say.txt"), self.folder))
 
     def time(self):
         """Where each clip begins and ends, counted in pictures. A clip lasts at least as long as its words; its last picture stays until then."""

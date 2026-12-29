@@ -81,7 +81,18 @@ class Edits(unittest.TestCase):
         return path
 
     def make(self, *clips, **top):
-        self.quiet("build", self.plan(*clips, **top))
+        plan = self.plan(*clips, **top)
+        try:
+            self.quiet("build", plan)
+        except SystemExit as e:
+            if "to-say.txt" not in str(e) or not self.speaks:
+                raise
+            for line in self.read("parts/to-say.txt").splitlines():   # a voice program of one's own
+                text, wav = line.split()
+                with open(self.dir + "/spoken", "a") as f:
+                    f.write(text + "\n")
+                edit.ffmpeg("-f", "lavfi", "-i", self.speaks, "-ar", 24000, os.path.join(self.dir, wav))
+            self.quiet("build", plan)
         return os.path.join(self.dir, "new.mp4")
 
     def mixed(self):
@@ -110,9 +121,12 @@ class Edits(unittest.TestCase):
             self.make(*clips, **top)
         return str(e.exception)
 
+    speaks = None
+
     def voice(self, length):
-        """A voice command that says every text as a tone of this length."""
-        return "while read t w; do echo $t >> spoken; ffmpeg -v error -nostdin -f lavfi -i sine=900:d=%s -ar 24000 $w; done" % length
+        """A voice that says every text as a tone of this length."""
+        self.speaks = "sine=900:d=%s" % length
+        return "my own"
 
     # ---------- cutting
     def test_cuts_keep_exactly_the_pictures_and_the_sound_that_were_asked_for_in_the_new_order(self):
@@ -193,12 +207,27 @@ class Edits(unittest.TestCase):
         self.make({"in": 1, "out": 4, "say": "one", "sound": -20}, {"in": 5, "out": 6, "say": "three"}, voice=voice)
         self.assertEqual(len(self.read("spoken").splitlines()), 3)
 
-    def test_a_voice_that_fails_is_reported(self):
-        self.assertIn("made no sound for 1 of 1", self.refused({"in": 1, "out": 2, "say": "hello"}, voice="cat > /dev/null"))
-        silent = "while read t w; do ffmpeg -v error -nostdin -f lavfi -i anullsrc=r=24000:d=1 $w; done"   # as the Mac's voices do in a sandbox
+    def test_a_voice_that_makes_no_sound_is_reported(self):
+        self.speaks = "anullsrc=r=24000:d=1"   # silent, as the Mac's voices are in a sandbox
         for _ in range(2):   # the silent file is not taken for a good one the next time
-            self.assertIn("made no sound for 1 of 1", self.refused({"in": 1, "out": 2, "say": "hello"}, voice=silent))
+            self.assertIn("1 texts have no sound yet", self.refused({"in": 1, "out": 2, "say": "hello"}, voice="my own"))
         self.assertIn("no \"voice\"", self.refused({"in": 1, "out": 2, "say": "hello"}))
+
+    @unittest.skipUnless(shutil.which("say"), "needs a Mac")
+    def test_the_voices_of_the_mac(self):
+        self.make({"in": 1, "out": 2, "say": "Hello there."}, voice="say Samantha 160")
+        self.assertGreater(level(self.mixed()), .01)
+        self.assertIn("has no voice \"Nobody\"", self.refused({"in": 1, "out": 2, "say": "Hello."}, voice="say Nobody"))
+        listed = "Eddy (German (Germany)) de_DE    # Hallo!\nEddy (English (UK)) en_GB    # Hello!\nMónica (Spanish (Spain)) es_ES    # ¡Hola!\nAnna                de_DE    # Hallo!\n"
+        with mock.patch.object(edit.subprocess, "run", return_value=mock.Mock(stdout=listed)):
+            self.assertEqual([edit.mac_voice(n) for n in ("monica", "Eddy (German (Germany))", "Anna")], ["Mónica (Spanish (Spain))", "Eddy (German (Germany))", "Anna"])
+            with self.assertRaisesRegex(SystemExit, "more than one voice"):
+                edit.mac_voice("Eddy")
+
+    def test_a_plan_cannot_start_programs_or_write_files(self):
+        self.assertIn("no sound yet", self.refused({"in": 1, "out": 2, "say": "hello"}, voice="touch started; cat"))
+        self.assertIn("can start programs or write files", self.refused({"in": 1, "out": 2, "vf": "metadata=print:file=written"}))
+        self.assertFalse(os.path.exists(self.dir + "/started") or os.path.exists(self.dir + "/written"))
 
     def test_music_starts_where_it_should_and_ends_with_the_video(self):
         tone = self.dir + "/tone.wav"

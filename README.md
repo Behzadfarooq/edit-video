@@ -27,7 +27,7 @@ On a Mac with macOS 26 or later, hearing and reading use what the system has bui
 
 - Claude Code or Codex, [uv](https://docs.astral.sh/uv/), and `ffmpeg` (on a Mac: `brew install uv ffmpeg`). I use ffmpeg 9.1; much older versions lack what it needs.
 - For hearing and reading with the Mac itself: macOS 26 or later and Swift, which comes with Xcode or its command line tools. Without them it uses [mlx_whisper](https://pypi.org/project/mlx-whisper/) or [whisper](https://pypi.org/project/openai-whisper/) if one is installed, and the agent reads the screen from the pictures.
-- A voice only if you want new words: the Mac's own `say`, any program of yours, or the natural voice [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) through `kokoro.py`, on Macs with an Apple chip. Kokoro fetches about 1 GB the first time; the agent asks you before that.
+- A voice only if you want new words: the Mac's own voices, the natural voice [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) on Macs with an Apple chip, or any program of yours, which the agent then runs itself. Kokoro fetches about 1 GB the first time; the agent asks you before that.
 
 ## Install
 
@@ -36,7 +36,9 @@ git clone https://github.com/Behzadfarooq/edit-video ~/.claude/skills/edit-video
 mkdir -p ~/.agents/skills && ln -s ~/.claude/skills/edit-video ~/.agents/skills/   # also use it from Codex
 ```
 
-Then type `/edit-video` (Claude Code) or `$edit-video` (Codex), your video, and what you want. In Codex, allow it to run outside the sandbox when it asks, because the Mac's hearing, reading and voices are blocked inside.
+With Codex only, clone it to `~/.agents/skills/edit-video` instead. Then type `/edit-video` (Claude Code) or `$edit-video` (Codex), your video, and what you want.
+
+**In Codex it asks you once** to let `uv run …/edit.py` run outside the sandbox, because the Mac's hearing, reading and voices are blocked inside. Say yes and "don't ask again" for that command. What you allow with it: this one program reads files, runs ffmpeg and the Mac's voices, and writes new videos and its own working files. It starts no command that a plan or an agent hands to it, refuses the ffmpeg filters that could, and never replaces a file it did not make.
 
 How the agent works and everything a plan can hold is in [SKILL.md](SKILL.md). Tests: `uv run test_edit.py` in this folder; they make their own small videos.
 
@@ -46,7 +48,7 @@ How the agent works and everything a plan can hold is in [SKILL.md](SKILL.md). T
 - **It cannot take a mix apart.** If two voices are on one sound track, a part is kept or dropped as a whole.
 - **It is no guarantee for private things.** It searches the writing on screen and covers what it finds, but what flashes by between two pictures, a face or a badge can be missed.
 - **It does not make people say what they did not say,** and does not copy a person's voice.
-- It is new. Tried so far on macOS with made-up videos, in Claude Code, and in Codex only inside the sandbox, where the new voice was missing. Linux should work with Whisper, but I have not tried it. If a real recording trips it up, please open an issue.
+- It is new. Tried so far on macOS with made-up videos, whole jobs in both Claude Code and Codex. Linux should work with Whisper, but I have not tried it. If a real recording trips it up, please open an issue.
 
 ## What leaves your computer
 
